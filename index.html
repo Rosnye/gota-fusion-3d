@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Gota Fusión 3D</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#2a1450">
+<link rel="stylesheet" href="comun.css">
+<style>:root{--principal:#ff7ac2;--sombra:#a8337a} body{background:#160a2c} #escena{background:#2a1450}</style>
+</head>
+<body>
+<div id="escena">
+  <canvas id="lienzo3d"></canvas>
+  <canvas id="lienzo" aria-label="Área de juego"></canvas>
+  <div id="hud" class="oculto">
+    <div><div class="marcador" id="puntos">0</div><div class="sub" id="mejor"></div></div>
+    <div class="iconos"><button class="icono btnSonido"></button></div>
+  </div>
+  <div id="menu" class="capa" style="background:rgba(26,11,51,.55)">
+    <button class="icono btnSonido esquina"></button>
+    <h1>GOTA<span>FUSIÓN 3D</span></h1>
+    <div class="hueco"></div>
+    <button class="btn" id="btnJugar">JUGAR</button>
+    <div class="datos"><div class="dato">Récord <b id="menuRecord">0</b></div></div>
+    <p class="ayuda">Mueve el dedo y suelta para dejar caer gotas. Dos iguales se fusionan en una más grande. ¡Que no rebasen la línea!</p>
+    <a class="portal" href="https://rosnye.github.io/juegos-3d/">← Más juegos 3D</a>
+  </div>
+  <div id="fin" class="capa velo oculto">
+    <h2 id="finTitulo"></h2>
+    <div class="puntaje" id="finPuntos">0</div>
+    <div id="nuevoRecord" class="record oculto">¡NUEVO RÉCORD!</div>
+    <div class="datos" id="finDatos"></div>
+    <button class="btn" id="btnOtra">OTRA VEZ</button>
+    <button class="btn sec" id="btnMenu">Menú</button>
+  </div>
+</div>
+<script src="comun.js"></script>
+<script type="module">
+import { THREE, crearMundo, malla, mat, ojos, mirar } from './comun3d.js';
+const datos = guardado('gotaFusion3d.v1', {record:0, mudo:false});
+conectarSonido(datos);
+const L = prepararLienzo(), ctx = L.ctx, W = L.W;
+const M = crearMundo(L, {fondo:'#2a1450', fov:38, ambiente:1.3, sol:2.6, dirSol:[4, 9, 12], inclinacion:.14, margen:1.04});
+M.degradado('#4a2585', '#160a2c');
+const RADIOS = [13,18,24,31,39,48,58,69,81,94,108];
+const COLORES = ['#ff6b8b','#ff9f43','#ffd23f','#8ef04f','#2ed9c3','#4dabff','#8c7bff','#d16bff','#ff5ad1','#ff7a59','#fff1a8'];
+const NOMBRES = ['Gotita','Chispa','Limón','Brote','Menta','Ola','Uva','Ciruela','Orquídea','Coral','Sol'];
+const PUNTOS = [0,1,3,6,10,15,21,28,36,45,55];
+const SORTEO = [0,0,0,1,1,1,2,2,3,4];
+const X0 = 22, X1 = 338, LINEA = 168, YSOLTAR = 118, G = 1400, PASO = 1/240, S = M.S;
+let J, reloj = 0, acumulado = 0, sigId = 1;
+const fondo = () => Math.min(L.VH - 26, LINEA + 520);
+
+// ── Escena fija: frasco de vidrio ──
+const vidrio = new THREE.MeshStandardMaterial({color:'#cfe8ff', transparent:true, opacity:.22, roughness:.1, metalness:.1});
+const frasco = new THREE.Group(); M.scene.add(frasco);
+const PROF = 5.6;
+const fondoFrasco = malla(new THREE.BoxGeometry(1, 1, .3), new THREE.MeshStandardMaterial({color:'#3a1d6e', roughness:.7}));
+const paredI = malla(new THREE.BoxGeometry(.35, 1, PROF), vidrio, false), paredD = paredI.clone(), base = malla(new THREE.BoxGeometry(1, .5, PROF), new THREE.MeshStandardMaterial({color:'#5b2fa0', roughness:.5}));
+const linea = new THREE.Mesh(new THREE.BoxGeometry(1, .06, PROF), new THREE.MeshBasicMaterial({color:'#ffffff', transparent:true, opacity:.35}));
+frasco.add(fondoFrasco, paredI, paredD, base, linea);
+function armarFrasco(){
+  const Y1 = fondo(), alto = (Y1 - LINEA + 40)/S, cy = (LINEA - 40 + Y1)/2, ancho = (X1 - X0)/S;
+  M.pos(fondoFrasco, W/2, cy, -PROF/2 - .15); fondoFrasco.scale.set(ancho + .7, alto, 1);
+  M.pos(paredI, X0 - 4, cy); paredI.scale.y = alto; M.pos(paredD, X1 + 4, cy); paredD.scale.y = alto;
+  M.pos(base, W/2, Y1 + 5); base.scale.x = ancho + .7;
+  M.pos(linea, W/2, LINEA); linea.scale.x = ancho;
+  M.camara(L.VH/2);
+}
+// nube que sostiene la gota, guía y vista previa
+const nube = new THREE.Group(); M.scene.add(nube);
+for (const [x, y, r] of [[0,0,1.1],[-.9,.25,.8],[.8,.35,.9],[.2,.6,.8]]) { const s = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), mat('#ffffff', {roughness:1})); s.position.set(x, y, 0); nube.add(s); }
+const guia = new THREE.Mesh(new THREE.BoxGeometry(.05, 1, .05), new THREE.MeshBasicMaterial({color:'#ffffff', transparent:true, opacity:.25}));
+M.scene.add(guia);
+// ── Gotas ──
+const geoGota = new THREE.SphereGeometry(1, 32, 24), geoBoca = new THREE.TorusGeometry(.17, .045, 8, 16, Math.PI);
+const matBoca = mat('#1b1230');
+function crearGota(n){
+  const g = new THREE.Group();
+  const cuerpo = malla(geoGota, new THREE.MeshStandardMaterial({color:COLORES[n], roughness:.25, metalness:.05, emissive: n === 10 ? '#ffb000' : '#000000', emissiveIntensity:.35}));
+  const o = ojos(1, .33, .1), boca = new THREE.Mesh(geoBoca, matBoca);
+  boca.rotation.z = Math.PI; boca.position.set(0, -.2, .93);
+  g.add(cuerpo, o, boca); g.userData.ojos = o;
+  return g;
+}
+const mallas = new Map();
+const vista = crearGota(0); M.scene.add(vista);
+
+function nuevo(estado){
+  for (const m of mallas.values()) M.scene.remove(m); mallas.clear();
+  J = {estado, cuerpos:[], puntos:0, mayor:0, actual:elegir(SORTEO), siguiente:elegir(SORTEO), xSoltar:W/2, apuntando:false, espera:0, peligro:0, tFin:0};
+}
+function demo(){
+  nuevo('menu');
+  const y = fondo();
+  [[0,60],[2,110],[1,150],[4,215],[3,280],[5,250],[0,300],[6,120]].forEach(([n,x],i) => crear(n, x, y - 40 - i*30, true));
+  $('hud').classList.add('oculto'); $('menuRecord').textContent = datos.record; mostrarCapa('menu');
+}
+function jugar(){ activarAudio(); M.limpiar(); nuevo('jugando'); $('hud').classList.remove('oculto'); hud(); mostrarCapa(null); }
+function crear(n, x, y, viejo){
+  const b = {id:sigId++, n, r:RADIOS[n], x, y, vx:0, vy:0, edad: viejo ? 9 : 0, nace: viejo ? 1 : 0};
+  J.cuerpos.push(b); return b;
+}
+function hud(){ $('puntos').textContent = J.puntos; $('mejor').textContent = J.mayor > 2 ? 'Mayor: ' + NOMBRES[J.mayor] : ''; }
+function soltar(){
+  if (J.estado !== 'jugando' || J.espera > 0) return;
+  const r = RADIOS[J.actual];
+  crear(J.actual, limitar(J.xSoltar, X0 + r, X1 - r), YSOLTAR, false).nace = 1;
+  J.actual = J.siguiente; J.siguiente = elegir(SORTEO); J.espera = .45;
+  tono(600, 300, .1, 'sine', .15);
+}
+function fusionar(a, b){
+  a.muerto = b.muerto = true;
+  const x = (a.x + b.x)/2, y = (a.y + b.y)/2;
+  if (a.n === RADIOS.length - 1) {
+    J.puntos += 100; M.flotar(x, y, '¡SUPER SOL! +100', '#fff1a8', 24, 3);
+    M.estallar(x, y, COLORES[a.n], 40, 9, 0, true); acorde([523,659,784,1047,1319], .2, 'triangle', .15);
+    return null;
+  }
+  const n = a.n + 1, c = crear(n, x, y, false);
+  c.vx = (a.vx + b.vx)/2; c.vy = Math.min(a.vy, b.vy)/2; c.edad = Math.min(a.edad, b.edad);
+  J.puntos += PUNTOS[n];
+  if (n > J.mayor) { J.mayor = n; if (n >= 5) M.flotar(x, y - c.r - 10, '¡' + NOMBRES[n] + '!', '#fff', 22, 3); }
+  M.estallar(x, y, COLORES[n], 10 + n*2, 4 + n*.5, 1);
+  const f = 260*Math.pow(1.12, n); tono(f, f*1.5, .14, 'sine', .2); tono(f*2, f*2, .08, 'triangle', .07, .06);
+  vibrar(10 + n*2); hud();
+  return c;
+}
+function paso(dt){
+  const cs = J.cuerpos, Y1 = fondo();
+  for (const b of cs) { b.vy += G*dt; b.vx *= .999; b.vy *= .999; b.x += b.vx*dt; b.y += b.vy*dt; b.edad += dt; }
+  for (let it=0; it<2; it++) {
+    for (let i=0;i<cs.length;i++) {
+      const a = cs[i]; if (a.muerto) continue;
+      for (let j=i+1;j<cs.length;j++) {
+        const b = cs[j]; if (b.muerto) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, rr = a.r + b.r, d2 = dx*dx + dy*dy;
+        if (d2 >= rr*rr) continue;
+        if (a.n === b.n && J.estado !== 'menu') { fusionar(a, b); break; }
+        const d = Math.sqrt(d2) || .01, nx = dx/d, ny = dy/d, solape = rr - d, ma = a.r*a.r, mb = b.r*b.r, tot = ma + mb;
+        a.x -= nx*solape*mb/tot; a.y -= ny*solape*mb/tot; b.x += nx*solape*ma/tot; b.y += ny*solape*ma/tot;
+        const rv = (b.vx - a.vx)*nx + (b.vy - a.vy)*ny;
+        if (rv < 0) {
+          const imp = -1.15*rv/(1/ma + 1/mb);
+          a.vx -= imp/ma*nx; a.vy -= imp/ma*ny; b.vx += imp/mb*nx; b.vy += imp/mb*ny;
+          const tx = -ny, ty = nx, rt = (b.vx - a.vx)*tx + (b.vy - a.vy)*ty, f = rt*.04;
+          a.vx += f*tx; a.vy += f*ty; b.vx -= f*tx; b.vy -= f*ty;
+        }
+      }
+    }
+    for (const b of cs) {
+      if (b.x - b.r < X0) { b.x = X0 + b.r; if (b.vx < 0) b.vx *= -.25; }
+      if (b.x + b.r > X1) { b.x = X1 - b.r; if (b.vx > 0) b.vx *= -.25; }
+      if (b.y + b.r > Y1) { b.y = Y1 - b.r; if (b.vy > 0) b.vy *= -.2; b.vx *= .985; }
+    }
+  }
+  J.cuerpos = cs.filter(b => !b.muerto);
+}
+function actualizar(dt){
+  reloj += dt;
+  for (const b of J.cuerpos) b.nace = Math.min(1, b.nace + dt*5);
+  if (J.estado === 'jugando' || J.estado === 'menu') { acumulado += dt; while (acumulado >= PASO) { paso(PASO); acumulado -= PASO; } }
+  M.particulas(dt);
+  if (J.estado !== 'jugando') { if (J.estado === 'perdiendo' && (J.tFin -= dt) <= 0) terminar(); return; }
+  J.espera = Math.max(0, J.espera - dt);
+  const arriba = J.cuerpos.some(b => b.edad > 1.2 && b.y - b.r < LINEA && Math.abs(b.vy) < 120);
+  J.peligro = arriba ? J.peligro + dt : Math.max(0, J.peligro - dt*2);
+  if (J.peligro > 2.6) {
+    J.estado = 'perdiendo'; J.tFin = 1.3;
+    for (const b of J.cuerpos) M.estallar(b.x, b.y, COLORES[b.n], 4, 5, 1);
+    acorde([392,330,262,196], .25, 'sawtooth', .1, .12); vibrar([60,40,120]);
+  }
+}
+function terminar(){
+  J.estado = 'fin';
+  const nuevo = J.puntos > datos.record;
+  if (nuevo) datos.record = J.puntos;
+  datos.guardar(); $('hud').classList.add('oculto');
+  mostrarFin('¡Se desbordó!', J.puntos, nuevo, [['Récord', datos.record], ['Mayor gota', NOMBRES[J.mayor]]]);
+}
+function sincronizar(){
+  const vivos = new Set();
+  for (const b of J.cuerpos) {
+    vivos.add(b.id);
+    let g = mallas.get(b.id);
+    if (!g) { g = crearGota(b.n); mallas.set(b.id, g); M.scene.add(g); }
+    const t = b.nace, esc = t < 1 ? .5 + .5*(1 + 2.7*Math.pow(t-1,3) + 1.7*Math.pow(t-1,2)) : 1;
+    const v = Math.hypot(b.vx, b.vy), aplaste = Math.min(.12, v/4000);
+    M.pos(g, b.x, b.y, 0);
+    g.scale.set(b.r/S*esc*(1 + aplaste), b.r/S*esc*(1 - aplaste), b.r/S*esc);
+    mirar(g.userData.ojos, limitar(b.vx/150, -1, 1), limitar(-b.vy/300, -1, 1), 1);
+    g.rotation.z = limitar(-b.vx/900, -.25, .25);
+  }
+  for (const [id, g] of mallas) if (!vivos.has(id)) { M.scene.remove(g); mallas.delete(id); }
+  const jugando = J.estado === 'jugando';
+  nube.visible = guia.visible = vista.visible = jugando;
+  if (jugando) {
+    const r = RADIOS[J.actual], x = limitar(J.xSoltar, X0 + r, X1 - r);
+    M.pos(nube, x, YSOLTAR - r - 18, 0);
+    const Y1 = fondo(); M.pos(guia, x, (YSOLTAR + Y1)/2, -.5); guia.scale.y = (Y1 - YSOLTAR)/S;
+    vista.visible = J.espera <= 0;
+    vista.children[0].material.color.set(COLORES[J.actual]);
+    M.pos(vista, x, YSOLTAR, 0); vista.scale.setScalar(r/S); mirar(vista.userData.ojos, 0, -1, 1);
+  }
+  linea.material.color.set(J.peligro > 0 ? '#ff4d6d' : '#ffffff');
+  linea.material.opacity = J.peligro > 0 ? .5 + .5*Math.sin(reloj*20) : .35;
+}
+function dibujar(dt){
+  sincronizar(); M.render();
+  ctx.clearRect(0, 0, W, L.VH);
+  M.textos(ctx, dt);
+  if (J.estado === 'jugando') {
+    texto(ctx, 'Siguiente', W - 46, 72, 12, '#fff', '#1b1230');
+    const r = Math.min(16, RADIOS[J.siguiente]);
+    ovalo(ctx, W - 46, 98, r, r, COLORES[J.siguiente]); ovalo(ctx, W - 46 - r*.35, 98 - r*.35, r*.3, r*.2, 'rgba(255,255,255,.6)');
+    if (J.peligro > .5) texto(ctx, '¡CUIDADO!', W/2, M.proyectar(W/2, LINEA).y - 26, 24, '#ff4d6d', '#1b1230');
+  }
+}
+
+L.lienzo.addEventListener('pointerdown', e => {
+  e.preventDefault(); activarAudio();
+  if (J.estado !== 'jugando') return;
+  J.apuntando = true; J.xSoltar = (M.alPlano(L.punto(e)) || {x:W/2}).x;
+  try { L.lienzo.setPointerCapture(e.pointerId); } catch (err) {}
+});
+L.lienzo.addEventListener('pointermove', e => { if (J.apuntando) J.xSoltar = (M.alPlano(L.punto(e)) || {x:J.xSoltar}).x; });
+L.lienzo.addEventListener('pointerup', () => { if (J.apuntando) { J.apuntando = false; soltar(); } });
+L.lienzo.addEventListener('pointercancel', () => J.apuntando = false);
+$('btnJugar').onclick = $('btnOtra').onclick = jugar;
+$('btnMenu').onclick = demo;
+const previo = L.alCambiar; L.alCambiar = () => { previo(); armarFrasco(); };
+armarFrasco();
+demo();
+iniciarBucle(dt => { actualizar(dt); dibujar(dt); });
+window.__juego = {L, get J(){ return J; }, jugar, soltar, actualizar, datos};
+</script>
+</body>
+</html>
